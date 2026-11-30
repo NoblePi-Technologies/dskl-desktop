@@ -1,0 +1,11 @@
+# How each build is signed and released. AIKI's policy pack checks require_signed (DSK-001).
+require_signed: true
+# DSK-006: updates go to beta first, then stable.
+channels: [beta, stable]
+targets:
+  - os: windows
+    format: nsis installer, signed with your code-signing certificate
+  - os: macos
+    format: dmg, signed and notarised by Apple
+  - os: linux
+    format: AppImage and deb, signed with your GPG key

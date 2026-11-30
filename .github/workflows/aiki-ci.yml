@@ -1,0 +1,73 @@
+name: aiki-ci
+on:
+  pull_request:
+  push:
+    branches: [main, development, staging]
+jobs:
+  # Tests run the repository's own code, so this job holds no AIKI secrets.
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - name: Every PR title and commit carries a work item ID (ORG-001)
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          echo "$TITLE $HEAD_REF" | grep -Eq '[A-Z]{2,5}-[A-Z]+-[0-9]' || { echo "No work item ID in the PR title or branch."; exit 1; }
+      # The gitleaks command-line tool (MIT), pinned and checked: gitleaks-action needs a paid licence on organisation repositories.
+      - name: No secrets (SEC-001)
+        run: |
+          curl -sSfL --max-time 120 -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz
+          echo "5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact --verbose --exit-code 1 .
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+      - run: npm test
+      # The policy job runs on a fresh checkout, so hand it the test and coverage summaries to report (owner report
+      # 2026-11-29: without this, every run reported 0 tests and 0% coverage as passed).
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results
+          path: |
+            aiki-tests.json
+            coverage/coverage-summary.json
+          if-no-files-found: warn
+  # A fresh checkout, so nothing the tests did can touch the pack. It reads the code and never runs it.
+  aiki-ci:
+    name: aiki-ci
+    needs: tests
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with: { name: test-results }
+      - name: AIKI policy pack
+        env:
+          AIKI_URL: ${{ secrets.AIKI_URL }}
+          AIKI_CI_TOKEN: ${{ secrets.AIKI_CI_TOKEN }}
+        run: node .aiki/policy.mjs
+      - name: The tests passed
+        env:
+          RESULT: ${{ needs.tests.result }}
+        run: test "$RESULT" = success
+      - name: Report to AIKI
+        if: always()
+        env:
+          AIKI_URL: ${{ secrets.AIKI_URL }}
+          AIKI_CI_TOKEN: ${{ secrets.AIKI_CI_TOKEN }}
+          AIKI_STATUS: ${{ job.status }}
+          AIKI_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          AIKI_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: node .aiki/report.mjs run

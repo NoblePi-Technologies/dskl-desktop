@@ -1,0 +1,55 @@
+name: aiki-desktop-build
+# Owner decision: pull requests build and test on Linux (aiki-ci); main builds every target OS (DSK-004).
+on:
+  push:
+    branches: [main]
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    # At job level, so the steps' conditions can read them (a step's own env isn't visible to its "if").
+    env:
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+      SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+      SENTRY_PROJECT: ${{ secrets.SENTRY_PROJECT }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
+        shell: bash
+      - run: npm test
+      # DSK-001: signing. Set these as repository secrets; a build without them is unsigned and must not be released.
+      # A secret that isn't set still arrives as an empty variable, and electron-builder reads an empty CSC_LINK as a
+      # path (desktop CI test 2026-11-30), so empty ones are unset: then it builds unsigned and doesn't notarise.
+      - run: |
+          [ -n "$CSC_LINK" ] || unset CSC_LINK CSC_KEY_PASSWORD
+          [ -n "$APPLE_ID" ] || unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+          npm run dist
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GIT_COMMIT: ${{ github.sha }}
+      # DSK-003: symbols for readable crash reports, uploaded for every build.
+      - name: Upload debug symbols
+        if: env.SENTRY_AUTH_TOKEN != ''
+        run: npx @sentry/cli debug-files upload --include-sources dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ matrix.os }}
+          # The installers and update manifests only; the unpacked app made the Linux artefact 295 MB.
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.AppImage
+            dist/*.deb
+            dist/latest*.yml
